@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Bulk background remover CLI. Wraps rembg/U2Net for local inference."""
+
+import argparse
+import sys
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="rmbg",
+        description="Remove backgrounds from images in bulk.",
+    )
+    parser.add_argument(
+        "input",
+        help="Image file or directory of images to process.",
+    )
+    parser.add_argument(
+        "-o", "--output",
+        help="Output directory (default: <input>_nobg or <input_dir>_nobg).",
+    )
+    parser.add_argument(
+        "-m", "--model",
+        default="u2net",
+        help="Model name (default: u2net). Options: u2net, u2netp, u2net_human_seg, isnet-general-use.",
+    )
+    parser.add_argument(
+        "-f", "--format",
+        default="png",
+        choices=["png", "webp", "tiff"],
+        help="Output format (default: png).",
+    )
+    parser.add_argument(
+        "--bgcolor",
+        help="Replace background with color instead of transparency (hex, e.g. F8F4EC).",
+    )
+    parser.add_argument(
+        "--suffix",
+        default="_nobg",
+        help="Suffix added to output filenames (default: _nobg). Use '' for no suffix.",
+    )
+    args = parser.parse_args()
+
+    try:
+        from rembg import remove, new_session
+    except ImportError:
+        print("Error: rembg not installed. Run: pip3 install rembg[cpu]", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        from PIL import Image
+    except ImportError:
+        print("Error: Pillow not installed. Run: pip3 install Pillow", file=sys.stderr)
+        sys.exit(1)
+
+    input_path = Path(args.input).resolve()
+    if not input_path.exists():
+        print(f"Error: {input_path} does not exist.", file=sys.stderr)
+        sys.exit(1)
+
+    extensions = {".png", ".jpg", ".jpeg", ".webp", ".tiff", ".bmp"}
+
+    if input_path.is_file():
+        files = [input_path]
+        default_out = input_path.parent / f"{input_path.stem}_nobg"
+    elif input_path.is_dir():
+        files = sorted(
+            f for f in input_path.iterdir()
+            if f.suffix.lower() in extensions and not f.stem.endswith("_nobg")
+        )
+        default_out = input_path.parent / f"{input_path.name}_nobg"
+    else:
+        print(f"Error: {input_path} is not a file or directory.", file=sys.stderr)
+        sys.exit(1)
+
+    if not files:
+        print("No image files found.", file=sys.stderr)
+        sys.exit(1)
+
+    out_dir = Path(args.output).resolve() if args.output else default_out
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    bgcolor = None
+    if args.bgcolor:
+        hex_color = args.bgcolor.lstrip("#")
+        if len(hex_color) == 6:
+            bgcolor = tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4)) + (255,)
+        else:
+            print(f"Error: invalid hex color '{args.bgcolor}'.", file=sys.stderr)
+            sys.exit(1)
+
+    print(f"Loading model: {args.model}")
+    session = new_session(args.model)
+
+    for i, filepath in enumerate(files, 1):
+        stem = filepath.stem
+        suffix = args.suffix
+        out_name = f"{stem}{suffix}.{args.format}"
+        out_path = out_dir / out_name
+
+        print(f"[{i}/{len(files)}] {filepath.name} -> {out_name}")
+
+        img = Image.open(filepath).convert("RGBA")
+        result = remove(img, session=session)
+
+        if bgcolor:
+            bg = Image.new("RGBA", result.size, bgcolor)
+            bg.paste(result, mask=result.split()[3])
+            result = bg
+
+        result.save(out_path)
+
+    print(f"\nDone. {len(files)} image(s) saved to {out_dir}")
+
+
+if __name__ == "__main__":
+    main()
